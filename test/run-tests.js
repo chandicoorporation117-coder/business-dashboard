@@ -75,10 +75,10 @@ const data = {
     ['2026-12-02', 'Cake', 'Cakes', 1, 1400, 'Card', ''],
     ['2026-12-03', 'Chai', 'Café', 1, 120, 'Udhaar (due)', 'Ali Raza'],
     ['2026-12-03', 'Cake', 'Cakes', 1, 1400, 'Udhaar (due)', 'ali raza '],
-    ['2026-11-30', 'Chai', 'Café', 5, 600, 'Cash', ''],
-    ['2026-11-29', 'Patty', 'Bakery', 3, 360, 'Udhaar (due)', 'Sana']
+    ['2026-11-02', 'Chai', 'Café', 5, 600, 'Cash', ''],
+    ['2026-11-01', 'Patty', 'Bakery', 3, 360, 'Udhaar (due)', 'Sana']
   ],
-  expenses: [['2026-12-01', 'Rent', 1000, 'Bank'], ['2026-12-03', 'Stock', 500, 'Cash'], ['2026-11-30', 'Rent', 200, 'Cash']],
+  expenses: [['2026-12-01', 'Rent', 1000, 'Bank'], ['2026-12-03', 'Stock', 500, 'Cash'], ['2026-11-02', 'Rent', 200, 'Cash']],
   payments: [['2026-12-03', 'ALI RAZA', 520, 'Cash'], ['2026-12-01', 'Sana', 360, 'Cash']]
 };
 
@@ -86,13 +86,24 @@ test('summarize adds up sales, expenses and profit for the dates', () => {
   const s = Calc.summarize(data, '2026-12-01', '2026-12-03');
   near(s.sales, 3160); near(s.expenses, 1500); near(s.profit, 1660);
   assert.strictEqual(s.salesCount, 4); assert.strictEqual(s.days, 3);
-  assert.strictEqual(s.prev.from, '2026-11-28'); assert.strictEqual(s.prev.to, '2026-11-30');
+  assert.strictEqual(s.prev.from, '2026-11-01'); assert.strictEqual(s.prev.to, '2026-11-03');
   near(s.prev.sales, 960); near(s.prev.expenses, 200);
   assert.strictEqual(s.change.sales, 229.2);
   assert.strictEqual(s.topItems[0].name, 'Cake'); near(s.topItems[0].amount, 2800); assert.strictEqual(s.topItems[0].qty, 2);
   assert.strictEqual(s.topItems[1].qty, 3); // Chai 2 + 1
   assert.strictEqual(s.bestDay.day, '2026-12-03'); near(s.bestDay.amount, 1520);
   assert.strictEqual(s.payments[0].name, 'Udhaar (due)');
+});
+
+test('whole and part months are compared with the same days of the month before', () => {
+  const pp = (a, b) => { const r = Calc.previousPeriod(a, b); return [r.from, r.to]; };
+  assert.deepStrictEqual(pp('2026-11-01', '2026-11-30'), ['2026-10-01', '2026-10-31']);
+  assert.deepStrictEqual(pp('2026-03-01', '2026-03-31'), ['2026-02-01', '2026-02-28']);
+  assert.deepStrictEqual(pp('2026-12-01', '2026-12-03'), ['2026-11-01', '2026-11-03']);
+  assert.deepStrictEqual(pp('2026-03-01', '2026-03-30'), ['2026-02-01', '2026-02-28']);
+  assert.deepStrictEqual(pp('2026-01-01', '2026-01-15'), ['2025-12-01', '2025-12-15']);
+  assert.deepStrictEqual(pp('2026-11-04', '2026-12-03'), ['2026-10-05', '2026-11-03']);
+  assert.deepStrictEqual(pp('2026-11-10', '2026-11-20'), ['2026-10-30', '2026-11-09']);
 });
 
 test('percent change handles zero and negative bases', () => {

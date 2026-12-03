@@ -135,7 +135,7 @@
     return '<span class="delta ' + (good ? 'good' : 'bad') + '">' + ms(p > 0 ? 'arrow_upward' : 'arrow_downward') + Math.abs(p) + '%</span>';
   }
   function kpis(s) {
-    var vs = ' vs previous ' + s.days + ' day' + (s.days === 1 ? '' : 's');
+    var vs = ' vs ' + Calc.rangeLabel(s.prev.from, s.prev.to);
     return '<div class="card kpi"><div class="k">' + ms('trending_up') + 'Sales</div><div class="v">' + money(s.sales) + '</div>' +
         '<div class="s">' + delta(s.change.sales, true) + vs + '</div></div>' +
       '<div class="card kpi"><div class="k">' + ms('receipt_long') + 'Expenses</div><div class="v">' + money(s.expenses) + '</div>' +

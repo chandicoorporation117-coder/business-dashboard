@@ -93,10 +93,29 @@ var Calc = (function () {
     return { unit: unit, points: points };
   }
 
+  function monthEnd(day) { return fmt(Date.UTC(+day.slice(0, 4), +day.slice(5, 7), 0)); }
+
+  /**
+   * The period to compare with. A range that starts on the 1st of a month and ends in the same month
+   * is compared with the same days of the month before (a whole month with the whole previous month),
+   * so monthly bills such as rent and salaries line up. Any other range: the same number of days just before.
+   */
+  function previousPeriod(from, to) {
+    if (from.slice(8) === '01' && from.slice(0, 7) === to.slice(0, 7)) {
+      var pFrom = monthStart(addDays(from, -1)), pEnd = monthEnd(pFrom);
+      var pTo = to === monthEnd(to) ? pEnd : addDays(pFrom, Number(to.slice(8)) - 1);
+      if (pTo > pEnd) pTo = pEnd;
+      return { from: pFrom, to: pTo };
+    }
+    var days = diffDays(from, to) + 1, end = addDays(from, -1);
+    return { from: addDays(end, -(days - 1)), to: end };
+  }
+
   /** Everything the dashboard shows for one date range, plus the same-length period just before it. */
   function summarize(data, from, to) {
     var days = diffDays(from, to) + 1;
-    var pTo = addDays(from, -1), pFrom = addDays(pTo, -(days - 1));
+    var p = previousPeriod(from, to);
+    var pFrom = p.from, pTo = p.to;
     var s = totals(data.sales, 0, 4, from, to), e = totals(data.expenses, 0, 2, from, to);
     var ps = totals(data.sales, 0, 4, pFrom, pTo), pe = totals(data.expenses, 0, 2, pFrom, pTo);
     var byDay = {};
@@ -175,7 +194,7 @@ var Calc = (function () {
   }
 
   return { key: key, addDays: addDays, diffDays: diffDays, isDay: isDay, label: label, rangeLabel: rangeLabel,
-           presets: presets, summarize: summarize, series: series, dues: dues, money: money, pct: pct,
+           presets: presets, previousPeriod: previousPeriod, summarize: summarize, series: series, dues: dues, money: money, pct: pct,
            quickSummary: quickSummary, aiInput: aiInput };
 })();
 </script>
