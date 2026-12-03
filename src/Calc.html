@@ -1,0 +1,181 @@
+<script>
+/**
+ * Business Dashboard — all the sums the dashboard shows, worked out in the browser
+ * so changing the dates is instant. Pure functions only (tested in test/run-tests.js).
+ *
+ * Rows from the server (days are "yyyy-mm-dd" in the business's time zone):
+ *   sales:    [day, item, category, qty, amount, payment, customer]
+ *   expenses: [day, category, amount, payment]
+ *   payments: [day, customer, amount, payment]
+ */
+var Calc = (function () {
+  function key(s) { return String(s == null ? '' : s).toLowerCase().replace(/\s+/g, ' ').trim(); }
+  function parse(day) { var p = day.split('-'); return Date.UTC(+p[0], +p[1] - 1, +p[2]); }
+  function fmt(ms) { return new Date(ms).toISOString().slice(0, 10); }
+  function addDays(day, n) { return fmt(parse(day) + n * 864e5); }
+  function diffDays(a, b) { return Math.round((parse(b) - parse(a)) / 864e5); }
+  function weekday(day) { return new Date(parse(day)).getUTCDay(); } // 0 = Sunday
+  function monthStart(day) { return day.slice(0, 8) + '01'; }
+  function isDay(s) { return /^\d{4}-\d{2}-\d{2}$/.test(String(s)) && fmt(parse(s)) === s; }
+
+  var MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  function label(day, withYear) {
+    var p = day.split('-');
+    return Number(p[2]) + ' ' + MONTHS[Number(p[1]) - 1] + (withYear ? ' ' + p[0] : '');
+  }
+  function rangeLabel(from, to) {
+    if (from === to) return label(from, true);
+    var sameYear = from.slice(0, 4) === to.slice(0, 4);
+    return label(from, !sameYear) + ' – ' + label(to, true);
+  }
+
+  /** Quick date ranges, relative to today. */
+  function presets(today) {
+    var thisMonth = monthStart(today);
+    var lastMonthEnd = addDays(thisMonth, -1);
+    return [
+      { id: 'today', name: 'Today', from: today, to: today },
+      { id: 'yesterday', name: 'Yesterday', from: addDays(today, -1), to: addDays(today, -1) },
+      { id: '7d', name: 'Last 7 days', from: addDays(today, -6), to: today },
+      { id: '30d', name: 'Last 30 days', from: addDays(today, -29), to: today },
+      { id: 'month', name: 'This month', from: thisMonth, to: today },
+      { id: 'lastmonth', name: 'Last month', from: monthStart(lastMonthEnd), to: lastMonthEnd }
+    ];
+  }
+
+  function totals(rows, dayIdx, amtIdx, from, to) {
+    var t = 0, n = 0;
+    rows.forEach(function (r) { if (r[dayIdx] >= from && r[dayIdx] <= to) { t += Number(r[amtIdx]) || 0; n++; } });
+    return { amount: t, count: n };
+  }
+
+  function groupSum(rows, from, to, nameIdx, amtIdx, qtyIdx) {
+    var m = {}, names = {};
+    rows.forEach(function (r) {
+      if (r[0] < from || r[0] > to) return;
+      var k = key(r[nameIdx]) || '(blank)';
+      names[k] = names[k] || String(r[nameIdx] || '').trim() || 'Not set';
+      var g = m[k] || (m[k] = { name: names[k], amount: 0, qty: 0 });
+      g.amount += Number(r[amtIdx]) || 0;
+      if (qtyIdx != null) g.qty += Number(r[qtyIdx]) || 0;
+    });
+    return Object.keys(m).map(function (k) { return m[k]; }).sort(function (a, b) { return b.amount - a.amount || (a.name < b.name ? -1 : 1); });
+  }
+
+  function pct(now, before) {
+    if (!before) return now ? null : 0;
+    return Math.round(((now - before) / Math.abs(before)) * 1000) / 10;
+  }
+
+  /** Chart buckets: days up to 62 days, weeks (Mon–Sun) up to ~1 year, months beyond. */
+  function series(data, from, to) {
+    var span = diffDays(from, to) + 1;
+    var unit = span <= 62 ? 'day' : span <= 370 ? 'week' : 'month';
+    var bucketOf = function (day) {
+      if (unit === 'day') return day;
+      if (unit === 'month') return monthStart(day);
+      return addDays(day, -((weekday(day) + 6) % 7)); // back to Monday
+    };
+    var points = [], index = {};
+    var d = bucketOf(from);
+    var guard = 0;
+    while (d <= to && guard++ < 2000) {
+      var b = { key: d, from: d < from ? from : d, sales: 0, expenses: 0 };
+      index[d] = b; points.push(b);
+      d = unit === 'day' ? addDays(d, 1) : unit === 'week' ? addDays(d, 7)
+        : fmt(Date.UTC(+d.slice(0, 4), +d.slice(5, 7), 1));
+    }
+    data.sales.forEach(function (r) { if (r[0] >= from && r[0] <= to) index[bucketOf(r[0])].sales += Number(r[4]) || 0; });
+    data.expenses.forEach(function (r) { if (r[0] >= from && r[0] <= to) index[bucketOf(r[0])].expenses += Number(r[2]) || 0; });
+    points.forEach(function (p) {
+      p.label = unit === 'month' ? MONTHS[+p.key.slice(5, 7) - 1] + ' ' + p.key.slice(2, 4) : label(p.from);
+    });
+    return { unit: unit, points: points };
+  }
+
+  /** Everything the dashboard shows for one date range, plus the same-length period just before it. */
+  function summarize(data, from, to) {
+    var days = diffDays(from, to) + 1;
+    var pTo = addDays(from, -1), pFrom = addDays(pTo, -(days - 1));
+    var s = totals(data.sales, 0, 4, from, to), e = totals(data.expenses, 0, 2, from, to);
+    var ps = totals(data.sales, 0, 4, pFrom, pTo), pe = totals(data.expenses, 0, 2, pFrom, pTo);
+    var byDay = {};
+    data.sales.forEach(function (r) { if (r[0] >= from && r[0] <= to) byDay[r[0]] = (byDay[r[0]] || 0) + (Number(r[4]) || 0); });
+    var best = { day: '', amount: 0 };
+    Object.keys(byDay).forEach(function (d) { if (byDay[d] > best.amount) best = { day: d, amount: byDay[d] }; });
+    var profit = s.amount - e.amount, prevProfit = ps.amount - pe.amount;
+    return {
+      from: from, to: to, days: days,
+      sales: s.amount, salesCount: s.count, expenses: e.amount, profit: profit,
+      margin: s.amount ? Math.round((profit / s.amount) * 1000) / 10 : null,
+      avgSale: s.count ? s.amount / s.count : 0,
+      prev: { from: pFrom, to: pTo, sales: ps.amount, expenses: pe.amount, profit: prevProfit },
+      change: { sales: pct(s.amount, ps.amount), expenses: pct(e.amount, pe.amount), profit: pct(profit, prevProfit) },
+      topItems: groupSum(data.sales, from, to, 1, 4, 3),
+      salesByCategory: groupSum(data.sales, from, to, 2, 4),
+      expensesByCategory: groupSum(data.expenses, from, to, 1, 2),
+      payments: groupSum(data.sales, from, to, 5, 4),
+      bestDay: best,
+      series: series(data, from, to)
+    };
+  }
+
+  /** Who owes what, all time: sales on the due method minus payments received. */
+  function dues(data, dueMethod) {
+    var due = key(dueMethod), m = {};
+    var add = function (name, amt, day, isSale) {
+      var k = key(name); if (!k) return;
+      var c = m[k] || (m[k] = { name: String(name).trim(), owed: 0, lastSale: '', lastPaid: '' });
+      c.owed += amt;
+      if (isSale && day > c.lastSale) c.lastSale = day;
+      if (!isSale && day > c.lastPaid) c.lastPaid = day;
+    };
+    data.sales.forEach(function (r) { if (key(r[5]) === due) add(r[6], Number(r[4]) || 0, r[0], true); });
+    data.payments.forEach(function (r) { add(r[1], -(Number(r[2]) || 0), r[0], false); });
+    var list = Object.keys(m).map(function (k) { m[k].owed = Math.round(m[k].owed * 100) / 100; return m[k]; })
+      .filter(function (c) { return c.owed > 0.004; })
+      .sort(function (a, b) { return b.owed - a.owed || (a.name < b.name ? -1 : 1); });
+    return { list: list, total: list.reduce(function (t, c) { return t + c.owed; }, 0), count: list.length };
+  }
+
+  function money(n, cur) {
+    var r = Math.round(Number(n) || 0);
+    return (cur ? cur + ' ' : '') + (r < 0 ? '-' : '') + String(Math.abs(r)).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  }
+
+  function changeWords(p) {
+    if (p === null) return 'with nothing in the previous period to compare';
+    if (p === 0) return 'the same as the previous period';
+    return (p > 0 ? 'up ' : 'down ') + Math.abs(p) + '% on the previous period';
+  }
+
+  /** A plain-English summary worked out from the numbers (shown when no AI is set up, or before asking it). */
+  function quickSummary(sum, due, cur) {
+    var out = [];
+    if (!sum.salesCount && !sum.expenses) return ['Nothing was recorded between ' + rangeLabel(sum.from, sum.to) + '.'];
+    out.push('Sales were ' + money(sum.sales, cur) + ' from ' + sum.salesCount + ' sale' + (sum.salesCount === 1 ? '' : 's') + ', ' + changeWords(sum.change.sales) + '.');
+    out.push('Profit was ' + money(sum.profit, cur) + (sum.margin !== null ? ' (' + sum.margin + '% of sales)' : '') + ' after ' + money(sum.expenses, cur) + ' of expenses.');
+    if (sum.topItems.length) out.push('Best seller: ' + sum.topItems[0].name + ' (' + money(sum.topItems[0].amount, cur) + ').');
+    if (sum.expensesByCategory.length) out.push('Most money went on ' + sum.expensesByCategory[0].name.toLowerCase() + ' (' + money(sum.expensesByCategory[0].amount, cur) + ').');
+    if (due && due.count) out.push(money(due.total, cur) + ' is still owed by ' + due.count + ' customer' + (due.count === 1 ? '' : 's') + '; the most is ' + due.list[0].name + ' (' + money(due.list[0].owed, cur) + ').');
+    return out;
+  }
+
+  /** The figures sent for the AI summary: numbers and labels only, never customer names. */
+  function aiInput(sum, due) {
+    var pick = function (arr) { return arr.slice(0, 6).map(function (r) { return { name: r.name, amount: Math.round(r.amount) }; }); };
+    return {
+      from: sum.from, to: sum.to, days: sum.days,
+      sales: Math.round(sum.sales), expenses: Math.round(sum.expenses), profit: Math.round(sum.profit), salesCount: sum.salesCount,
+      prevSales: Math.round(sum.prev.sales), prevExpenses: Math.round(sum.prev.expenses), prevProfit: Math.round(sum.prev.profit),
+      topItems: pick(sum.topItems), salesByCategory: pick(sum.salesByCategory), expensesByCategory: pick(sum.expensesByCategory),
+      payments: pick(sum.payments), bestDay: sum.bestDay,
+      owedTotal: Math.round(due.total), owedCustomers: due.count
+    };
+  }
+
+  return { key: key, addDays: addDays, diffDays: diffDays, isDay: isDay, label: label, rangeLabel: rangeLabel,
+           presets: presets, summarize: summarize, series: series, dues: dues, money: money, pct: pct,
+           quickSummary: quickSummary, aiInput: aiInput };
+})();
+</script>

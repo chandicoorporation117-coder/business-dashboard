@@ -1,0 +1,433 @@
+<script>
+(function () {
+  'use strict';
+  var S = { data: null, from: '', to: '', preset: '30d', sum: null, dues: null, ai: null, aiBusy: false, sel: -1, showAllDues: false };
+  var $ = function (id) { return document.getElementById(id); };
+  var view = $('view');
+  var COLORS = ['#0F766E', '#2DD4BF', '#0A0A0A', '#D97706', '#7C3AED', '#DB2777', '#A1A1AA'];
+
+  // ------------------------------------------------------------ helpers
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+  function ms(name) { return '<span class="ms" aria-hidden="true">' + name + '</span>'; }
+  function cur() { return S.data ? S.data.settings.currency : ''; }
+  function money(n) { return Calc.money(n, cur()); }
+  function short(n) {
+    var a = Math.abs(n);
+    if (a >= 1e6) return (n / 1e6).toFixed(a >= 1e7 ? 0 : 1).replace(/\.0$/, '') + 'M';
+    if (a >= 1e3) return (n / 1e3).toFixed(a >= 1e4 ? 0 : 1).replace(/\.0$/, '') + 'k';
+    return String(Math.round(n));
+  }
+  function toast(msg) {
+    var t = $('toast'); t.textContent = msg; t.hidden = false;
+    clearTimeout(toast._t); toast._t = setTimeout(function () { t.hidden = true; }, 2800);
+  }
+  function call(fn, args, ok, fail) {
+    var runner = google.script.run
+      .withSuccessHandler(ok)
+      .withFailureHandler(function (e) {
+        var msg = (e && e.message) ? e.message : String(e);
+        msg = msg.replace(/^(Exception|Error):\s*/, '');
+        if (fail) fail(msg); else showError(msg);
+      });
+    runner[fn].apply(runner, args || []);
+  }
+  function showError(msg) {
+    view.innerHTML = '<div class="error">' + esc(msg) + '</div><button class="btn block" id="retry">' + ms('refresh') + 'Try again</button>';
+    $('retry').onclick = load;
+  }
+  function closeSheet() { $('sheet').hidden = true; $('sheetBackdrop').hidden = true; $('sheet').innerHTML = ''; }
+  function openSheet(html) {
+    $('sheet').innerHTML = html; $('sheet').hidden = false; $('sheetBackdrop').hidden = false;
+    var f = $('sheet').querySelector('[autofocus]'); if (f) setTimeout(function () { f.focus(); }, 60);
+  }
+  $('sheetBackdrop').onclick = closeSheet;
+  document.addEventListener('keydown', function (e) { if (e.key === 'Escape') closeSheet(); });
+
+  // ------------------------------------------------------------ data
+  function load() {
+    $('barSub').textContent = 'Loading…';
+    call('apiBootstrap', [], function (d) {
+      S.data = d;
+      if (!S.from) applyPreset(S.preset); else render();
+    });
+  }
+  $('refreshBtn').onclick = function () { toast('Refreshing…'); S.ai = null; load(); };
+  $('tabHome').onclick = function () { closeSheet(); window.scrollTo(0, 0); };
+  document.querySelectorAll('[data-open]').forEach(function (b) {
+    b.onclick = function () { if (!S.data) return; b.getAttribute('data-open') === 'sale' ? saleForm() : expenseForm(); };
+  });
+
+  function applyPreset(id) {
+    var p = Calc.presets(S.data.today).filter(function (x) { return x.id === id; })[0];
+    if (!p) return;
+    S.preset = id; S.from = p.from; S.to = p.to; S.ai = null; S.sel = -1;
+    render();
+  }
+
+  function setRange(from, to) {
+    if (!Calc.isDay(from) || !Calc.isDay(to)) return;
+    if (from > to) { var t = from; from = to; to = t; }
+    if (to > S.data.today) to = S.data.today;
+    S.from = from; S.to = to; S.ai = null; S.sel = -1;
+    var match = Calc.presets(S.data.today).filter(function (p) { return p.from === from && p.to === to; })[0];
+    S.preset = match ? match.id : '';
+    render();
+  }
+
+  // ------------------------------------------------------------ dashboard
+  function render() {
+    var d = S.data, st = d.settings;
+    S.sum = Calc.summarize(d, S.from, S.to);
+    S.dues = Calc.dues(d, st.dueMethod);
+    $('barName').textContent = st.businessName;
+    $('barSub').textContent = 'Business Dashboard' + (d.user ? ' · ' + d.user : '');
+    document.title = st.businessName + ' · Dashboard';
+
+    var sum = S.sum;
+    var html = rangeHtml() +
+      '<div class="kpis">' + kpis(sum) + '</div>' +
+      '<div class="grid three">' +
+        '<section class="card chart" id="chartCard">' + chartHead(sum) + '<div class="chart-wrap" id="chart"></div><div class="chart-tip" id="chartTip">' + tipText(-1) + '</div></section>' +
+        '<section class="card summary" id="summary">' + summaryHtml() + '</section>' +
+      '</div>' +
+      '<div class="grid" style="margin-top:12px">' +
+        listCard('Best sellers', 'local_fire_department', sum.topItems.slice(0, 6), true, false, 'Nothing sold in these dates.') +
+        listCard('Sales by category', 'category', sum.salesByCategory.slice(0, 6), false, false, 'Nothing sold in these dates.') +
+        listCard('Where the money went', 'payments', sum.expensesByCategory.slice(0, 7), false, true, 'No expenses in these dates.') +
+        '<section class="card">' + paymentsHtml(sum) + '</section>' +
+        '<section class="card span2" id="duesCard">' + duesHtml() + '</section>' +
+      '</div>';
+    view.innerHTML = html;
+    bindRange();
+    drawChart();
+    bindSummary();
+    bindDues();
+  }
+
+  function rangeHtml() {
+    var chips = Calc.presets(S.data.today).map(function (p) {
+      return '<button class="chip' + (S.preset === p.id ? ' on' : '') + '" data-preset="' + p.id + '">' + esc(p.name) + '</button>';
+    }).join('');
+    return '<section class="card range">' +
+      '<div><div class="range-label">' + esc(Calc.rangeLabel(S.from, S.to)) +
+        '<small>' + S.sum.days + ' day' + (S.sum.days === 1 ? '' : 's') + ' · compared with ' + esc(Calc.rangeLabel(S.sum.prev.from, S.sum.prev.to)) + '</small></div>' +
+        '<div class="chips" style="margin-top:12px">' + chips + '</div></div>' +
+      '<div class="range-dates">' +
+        '<div><label for="dFrom">From</label><input type="date" id="dFrom" value="' + S.from + '" max="' + S.data.today + '"></div>' +
+        '<div class="to">to</div>' +
+        '<div><label for="dTo">To</label><input type="date" id="dTo" value="' + S.to + '" max="' + S.data.today + '"></div>' +
+      '</div></section>';
+  }
+  function bindRange() {
+    view.querySelectorAll('[data-preset]').forEach(function (b) { b.onclick = function () { applyPreset(b.getAttribute('data-preset')); }; });
+    var onDate = function () { setRange($('dFrom').value, $('dTo').value); };
+    $('dFrom').onchange = onDate; $('dTo').onchange = onDate;
+  }
+
+  function delta(p, upIsGood) {
+    if (p === null) return '<span class="delta flat">new</span>';
+    if (p === 0) return '<span class="delta flat">same</span>';
+    var good = upIsGood ? p > 0 : p < 0;
+    return '<span class="delta ' + (good ? 'good' : 'bad') + '">' + ms(p > 0 ? 'arrow_upward' : 'arrow_downward') + Math.abs(p) + '%</span>';
+  }
+  function kpis(s) {
+    var vs = ' vs previous ' + s.days + ' day' + (s.days === 1 ? '' : 's');
+    return '<div class="card kpi"><div class="k">' + ms('trending_up') + 'Sales</div><div class="v">' + money(s.sales) + '</div>' +
+        '<div class="s">' + delta(s.change.sales, true) + vs + '</div></div>' +
+      '<div class="card kpi"><div class="k">' + ms('receipt_long') + 'Expenses</div><div class="v">' + money(s.expenses) + '</div>' +
+        '<div class="s">' + delta(s.change.expenses, false) + vs + '</div></div>' +
+      '<div class="card kpi dark' + (s.profit < 0 ? ' neg' : '') + '"><div class="k">' + ms('savings') + 'Profit</div><div class="v">' + money(s.profit) + '</div>' +
+        '<div class="s">' + delta(s.change.profit, true) + (s.margin !== null ? ' ' + s.margin + '% of sales' : '') + '</div></div>' +
+      '<div class="card kpi"><div class="k">' + ms('account_balance_wallet') + 'Owed to you</div><div class="v" style="color:' + (S.dues.total ? 'var(--red)' : 'inherit') + '">' + money(S.dues.total) + '</div>' +
+        '<div class="s">' + S.dues.count + ' customer' + (S.dues.count === 1 ? '' : 's') + ' · all time</div></div>';
+  }
+
+  // ------------------------------------------------------------ chart
+  function chartHead(s) {
+    var unit = s.series.unit === 'day' ? 'per day' : s.series.unit === 'week' ? 'per week' : 'per month';
+    return '<div class="card-head"><h3>Sales and expenses ' + unit + '</h3></div>' +
+      '<div class="legend" style="margin-bottom:10px"><span><i style="background:var(--teal)"></i>Sales</span><span><i style="background:var(--amber);height:3px;vertical-align:3px"></i>Expenses</span></div>';
+  }
+  function tipText(i) {
+    var pts = S.sum.series.points;
+    if (i < 0 || !pts[i]) {
+      var b = S.sum.bestDay;
+      return b.day ? 'Best day: <b>' + esc(Calc.label(b.day, true)) + '</b>, ' + money(b.amount) + ' in sales. Tap a bar for details.' : 'Tap a bar for details.';
+    }
+    var p = pts[i];
+    var name = S.sum.series.unit === 'day' ? Calc.label(p.key, true) : S.sum.series.unit === 'week' ? 'Week of ' + Calc.label(p.from, true) : p.label;
+    return '<b>' + esc(name) + ':</b> sales ' + money(p.sales) + ' · expenses ' + money(p.expenses) + ' · profit ' + money(p.sales - p.expenses);
+  }
+  function drawChart() {
+    var box = $('chart'); if (!box) return;
+    var pts = S.sum.series.points;
+    var W = Math.max(280, box.clientWidth), H = W < 520 ? 220 : 260;
+    var padL = 44, padR = 8, padT = 24, padB = 26;
+    // Scale to sales. A rare huge expense day (rent, salaries) is drawn clipped at the top with its amount,
+    // so it does not squash every sales bar.
+    var maxS = 0, maxE = 0;
+    pts.forEach(function (p) { maxS = Math.max(maxS, p.sales); maxE = Math.max(maxE, p.expenses); });
+    var cap = maxS ? maxS * 1.25 : maxE;
+    var max = Math.max(maxS, maxE <= cap ? maxE : 0) || 1;
+    var step = Math.pow(10, Math.floor(Math.log10(max)));
+    var nice = [1, 2, 2.5, 5, 10].map(function (m) { return m * step; }).filter(function (v) { return v * 4 >= max; })[0] || max;
+    var top = Math.ceil(max / nice) * nice;
+    var iw = W - padL - padR, ih = H - padT - padB;
+    var bw = iw / pts.length;
+    var y = function (v) { return padT + ih - (Math.min(v, top) / top) * ih; };
+    var svg = '<svg viewBox="0 0 ' + W + ' ' + H + '" width="' + W + '" height="' + H + '" role="img" aria-label="Sales and expenses chart">';
+    for (var g = 0; g <= 4; g++) {
+      var v = top * g / 4, yy = y(v);
+      svg += '<line class="grid-l" x1="' + padL + '" x2="' + (W - padR) + '" y1="' + yy + '" y2="' + yy + '"/>' +
+             '<text x="' + (padL - 6) + '" y="' + (yy + 4) + '" text-anchor="end">' + short(v) + '</text>';
+    }
+    var gap = Math.min(6, bw * 0.25);
+    pts.forEach(function (p, i) {
+      var x = padL + i * bw + gap / 2, h = Math.max(0, padT + ih - y(p.sales));
+      svg += '<rect class="bar-r' + (i === S.sel ? ' sel' : '') + '" x="' + x.toFixed(1) + '" y="' + y(p.sales).toFixed(1) + '" width="' + Math.max(1, bw - gap).toFixed(1) + '" height="' + h.toFixed(1) + '" rx="' + Math.min(4, (bw - gap) / 3).toFixed(1) + '"/>';
+    });
+    var line = pts.map(function (p, i) { return (i ? 'L' : 'M') + (padL + i * bw + bw / 2).toFixed(1) + ' ' + y(p.expenses).toFixed(1); }).join(' ');
+    svg += '<path class="line" d="' + line + '"/>';
+    if (pts.length <= 40) pts.forEach(function (p, i) { svg += '<circle class="dot" r="3" cx="' + (padL + i * bw + bw / 2).toFixed(1) + '" cy="' + y(p.expenses).toFixed(1) + '"/>'; });
+    pts.forEach(function (p, i) {
+      if (p.expenses <= top) return;
+      var cx = padL + i * bw + bw / 2;
+      svg += '<circle class="dot" r="4" cx="' + cx.toFixed(1) + '" cy="' + padT + '"/>' +
+             '<text class="cap" x="' + Math.min(Math.max(cx, padL + 24), W - padR - 24).toFixed(1) + '" y="' + (padT - 9) + '" text-anchor="middle">' + short(p.expenses) + '</text>';
+    });
+    var every = Math.max(1, Math.ceil(pts.length / Math.floor(iw / 56)));
+    pts.forEach(function (p, i) {
+      if (i % every) return;
+      svg += '<text x="' + (padL + i * bw + bw / 2).toFixed(1) + '" y="' + (H - 8) + '" text-anchor="middle">' + esc(p.label) + '</text>';
+    });
+    pts.forEach(function (p, i) {
+      svg += '<rect class="hit" data-i="' + i + '" x="' + (padL + i * bw).toFixed(1) + '" y="' + padT + '" width="' + bw.toFixed(1) + '" height="' + ih + '"><title>' + esc(p.label) + ': ' + esc(money(p.sales)) + '</title></rect>';
+    });
+    box.innerHTML = svg + '</svg>';
+    box.querySelectorAll('.hit').forEach(function (r) {
+      r.onclick = function () { S.sel = Number(r.getAttribute('data-i')); $('chartTip').innerHTML = tipText(S.sel); drawChart(); };
+    });
+  }
+  var resizeT;
+  window.addEventListener('resize', function () { clearTimeout(resizeT); resizeT = setTimeout(function () { if (S.sum) drawChart(); }, 150); });
+
+  // ------------------------------------------------------------ lists
+  function listCard(title, icon, rows, isItems, isExp, emptyText) {
+    var max = rows.reduce(function (m, r) { return Math.max(m, r.amount); }, 0) || 1;
+    var body = rows.length ? '<div class="blist">' + rows.map(function (r) {
+      return '<div><div class="bl-top"><span class="bl-name">' + esc(r.name) +
+        (isItems ? '<span class="bl-sub">' + r.qty + ' sold</span>' : '') + '</span><span class="bl-amt">' + money(r.amount) + '</span></div>' +
+        '<div class="bl-track"><div class="bl-fill' + (isExp ? ' exp' : '') + '" style="width:' + Math.max(2, r.amount / max * 100).toFixed(1) + '%"></div></div></div>';
+    }).join('') + '</div>' : '<div class="empty">' + esc(emptyText) + '</div>';
+    return '<section class="card"><div class="card-head">' + ms(icon) + '<h3>' + esc(title) + '</h3></div>' + body + '</section>';
+  }
+
+  function paymentsHtml(s) {
+    var total = s.sales || 1;
+    var rows = s.payments;
+    var head = '<div class="card-head">' + ms('credit_card') + '<h3>How customers paid</h3></div>';
+    if (!rows.length) return head + '<div class="empty">Nothing sold in these dates.</div>';
+    var bar = '<div class="split">' + rows.map(function (r, i) {
+      return '<span style="width:' + (r.amount / total * 100).toFixed(2) + '%;background:' + COLORS[i % COLORS.length] + '" title="' + esc(r.name) + '"></span>';
+    }).join('') + '</div>';
+    var keys = '<div class="keys">' + rows.map(function (r, i) {
+      return '<div class="key"><i style="background:' + COLORS[i % COLORS.length] + '"></i><span class="n">' + esc(r.name) + '</span>' +
+        '<span class="p">' + Math.round(r.amount / total * 100) + '%</span><span class="a">' + money(r.amount) + '</span></div>';
+    }).join('') + '</div>';
+    return head + bar + keys;
+  }
+
+  // ------------------------------------------------------------ dues
+  function duesHtml() {
+    var d = S.dues, st = S.data.settings;
+    var head = '<div class="card-head">' + ms('account_balance_wallet') + '<h3>Money owed to you</h3>' +
+      (d.count ? '<span class="aside">' + d.count + ' customer' + (d.count === 1 ? '' : 's') + '</span>' : '') + '</div>';
+    if (!d.count) return head + '<div class="empty">Nobody owes you anything. Sales on "' + esc(st.dueMethod) + '" show here until they are paid.</div>';
+    var shown = S.showAllDues ? d.list : d.list.slice(0, 6);
+    return head + '<div class="due-total">' + money(d.total) + '</div><div class="hint" style="margin-bottom:8px">Total still to collect, all time</div>' +
+      shown.map(function (c, i) {
+        return '<div class="due"><div class="due-main"><div class="due-name">' + esc(c.name) + '</div>' +
+          '<div class="due-sub">Credit ' + esc(Calc.label(c.lastSale || S.data.today)) + (c.lastPaid ? ' · paid ' + esc(Calc.label(c.lastPaid)) : '') + '</div></div>' +
+          '<span class="due-amt">' + money(c.owed) + '</span>' +
+          '<button class="btn sm" data-receive="' + i + '">' + ms('payments') + 'Received</button></div>';
+      }).join('') +
+      (d.list.length > 6 ? '<button class="link-btn" id="moreDues">' + (S.showAllDues ? 'Show fewer' : 'Show all ' + d.list.length) + '</button>' : '');
+  }
+  function bindDues() {
+    var list = S.showAllDues ? S.dues.list : S.dues.list.slice(0, 6);
+    view.querySelectorAll('[data-receive]').forEach(function (b) { b.onclick = function () { receiveForm(list[Number(b.getAttribute('data-receive'))]); }; });
+    var more = $('moreDues'); if (more) more.onclick = function () { S.showAllDues = !S.showAllDues; $('duesCard').innerHTML = duesHtml(); bindDues(); };
+  }
+
+  // ------------------------------------------------------------ summary
+  function summaryHtml() {
+    var points = S.ai && S.ai.points ? S.ai.points : Calc.quickSummary(S.sum, S.dues, cur());
+    var isAi = !!(S.ai && S.ai.points);
+    var foot;
+    if (S.aiBusy) foot = '<span class="spin sm"></span> Asking Gemini…';
+    else if (isAi) foot = '<span>Written by Gemini' + (S.ai.model ? ' (' + esc(S.ai.model) + ')' : '') + ' from the totals above. Check figures before acting.</span>' +
+      '<button class="btn ghost-dark sm" id="aiBack">Show the numbers</button>';
+    else foot = '<button class="btn primary sm" id="askAi">' + ms('auto_awesome') + 'Ask AI</button><span>Gemini writes a short summary and one suggestion. Only totals are sent, never customer names.</span>';
+    return '<div class="card-head">' + ms(isAi ? 'auto_awesome' : 'insights') + '<h3>' + (isAi ? 'AI summary' : 'Summary') + '</h3></div>' +
+      '<ul class="points">' + points.map(function (p) { return '<li>' + esc(p) + '</li>'; }).join('') + '</ul>' +
+      (S.ai && S.ai.error ? '<div class="ai-note">' + esc(S.ai.error) + '</div>' : '') +
+      '<div class="ai-foot">' + foot + '</div>';
+  }
+  function bindSummary() {
+    var ask = $('askAi');
+    if (ask) ask.onclick = function () {
+      S.aiBusy = true; S.ai = null; redrawSummary();
+      var range = S.from + '|' + S.to;
+      call('apiAiSummary', [Calc.aiInput(S.sum, S.dues)], function (res) {
+        S.aiBusy = false;
+        if (range !== S.from + '|' + S.to) return;
+        S.ai = res; redrawSummary();
+      }, function (msg) {
+        S.aiBusy = false;
+        S.ai = { error: msg === 'NO_KEY' ? 'AI is not set up yet. In the Google Sheet, open 📊 Dashboard → Set Gemini API key. Until then you see the automatic summary.' : msg };
+        redrawSummary();
+      });
+    };
+    var back = $('aiBack');
+    if (back) back.onclick = function () { S.ai = null; redrawSummary(); };
+  }
+  function redrawSummary() { var c = $('summary'); if (c) { c.innerHTML = summaryHtml(); bindSummary(); } }
+
+  // ------------------------------------------------------------ forms
+  function chipsHtml(name, options, selected) {
+    return '<div class="chips wrap" role="radiogroup">' + options.map(function (o) {
+      return '<button type="button" class="chip' + (o === selected ? ' on' : '') + '" data-' + name + '="' + esc(o) + '" role="radio" aria-checked="' + (o === selected) + '">' + esc(o) + '</button>';
+    }).join('') + '</div>';
+  }
+  function bindChips(name, onPick) {
+    var btns = $('sheet').querySelectorAll('[data-' + name + ']');
+    btns.forEach(function (b) {
+      b.onclick = function () {
+        btns.forEach(function (x) { x.classList.remove('on'); x.setAttribute('aria-checked', 'false'); });
+        b.classList.add('on'); b.setAttribute('aria-checked', 'true');
+        if (onPick) onPick(b.getAttribute('data-' + name));
+      };
+    });
+  }
+  function picked(name) { var b = $('sheet').querySelector('[data-' + name + '].on'); return b ? b.getAttribute('data-' + name) : ''; }
+  function customers() {
+    var seen = {}, out = [];
+    S.data.sales.forEach(function (r) { var k = Calc.key(r[6]); if (k && !seen[k]) { seen[k] = 1; out.push(r[6]); } });
+    S.data.payments.forEach(function (r) { var k = Calc.key(r[1]); if (k && !seen[k]) { seen[k] = 1; out.push(r[1]); } });
+    return out.sort();
+  }
+  function datalist(id, values) { return '<datalist id="' + id + '">' + values.map(function (v) { return '<option value="' + esc(v) + '">'; }).join('') + '</datalist>'; }
+  function formError(msg) { var e = $('formErr'); e.textContent = msg; e.hidden = !msg; if (msg) e.scrollIntoView({ block: 'nearest' }); }
+  function busy(btn, on, label) { btn.disabled = on; btn.innerHTML = on ? '<span class="spin sm"></span> Saving…' : label; }
+
+  function saleForm() {
+    var st = S.data.settings;
+    var methods = st.paymentMethods;
+    openSheet('<h2>' + ms('add_shopping_cart') + 'Add a sale</h2><div class="error" id="formErr" hidden></div>' +
+      '<div class="field"><label for="fItem">What was sold <span class="req">*</span></label>' +
+        '<input type="text" id="fItem" list="itemList" autocomplete="off" placeholder="Start typing, or pick from the list" autofocus>' +
+        datalist('itemList', S.data.items.map(function (i) { return i.name; })) + '</div>' +
+      '<div class="row2"><div class="field"><label for="fQty">Quantity</label><input type="number" id="fQty" value="1" min="1" step="any" inputmode="decimal"></div>' +
+        '<div class="field"><label for="fAmt">Amount (' + esc(st.currency) + ') <span class="req">*</span></label><input type="number" id="fAmt" min="0" step="any" inputmode="decimal"></div></div>' +
+      '<div class="field"><label for="fCat">Category</label><input type="text" id="fCat" list="catList" autocomplete="off">' +
+        datalist('catList', unique(S.data.items.map(function (i) { return i.category; }))) + '</div>' +
+      '<div class="field"><label>Paid by <span class="req">*</span></label>' + chipsHtml('pay', methods, methods[0]) + '</div>' +
+      '<div class="field"><label for="fCust">Customer <span class="req" id="custReq" hidden>*</span></label>' +
+        '<input type="text" id="fCust" list="custList" autocomplete="off" placeholder="Optional">' + datalist('custList', customers()) +
+        '<div class="hint" id="custHint" hidden>Needed for ' + esc(st.dueMethod) + ': this shows in Money owed to you.</div></div>' +
+      '<div class="row2 dn"><div class="field"><label for="fDate">Date</label><input type="date" id="fDate" value="' + S.data.today + '" max="' + S.data.today + '"></div>' +
+        '<div class="field"><label for="fNote">Note</label><input type="text" id="fNote" placeholder="Optional"></div></div>' +
+      '<div class="form-actions"><button class="btn" id="fCancel">Cancel</button><button class="btn primary" id="fSave">' + ms('check') + 'Save sale</button></div>');
+
+    var amtTouched = false;
+    var price = function () {
+      var it = S.data.items.filter(function (i) { return Calc.key(i.name) === Calc.key($('fItem').value); })[0];
+      if (it) { if (!$('fCat').value) $('fCat').value = it.category; if (!amtTouched) { var q = Number($('fQty').value) || 1; $('fAmt').value = Math.round(it.price * q * 100) / 100; } }
+    };
+    $('fItem').oninput = function () { $('fCat').value = ''; price(); };
+    $('fQty').oninput = price;
+    $('fAmt').oninput = function () { amtTouched = $('fAmt').value !== ''; };
+    bindChips('pay', function (m) { var due = Calc.key(m) === Calc.key(st.dueMethod); $('custReq').hidden = !due; $('custHint').hidden = !due; $('fCust').placeholder = due ? 'Who owes this?' : 'Optional'; });
+    $('fCancel').onclick = closeSheet;
+    $('fSave').onclick = function () {
+      var btn = this, label = btn.innerHTML;
+      var sale = { item: $('fItem').value.trim(), qty: $('fQty').value, amount: $('fAmt').value, category: $('fCat').value.trim(),
+                   payment: picked('pay'), customer: $('fCust').value.trim(), date: $('fDate').value, note: $('fNote').value.trim() };
+      if (!sale.item) return formError('Please enter what was sold.');
+      if (!(Number(sale.amount) > 0)) return formError('Please enter the amount.');
+      if (Calc.key(sale.payment) === Calc.key(st.dueMethod) && !sale.customer) return formError('Who owes this? Add the customer\'s name.');
+      formError(''); busy(btn, true);
+      call('apiAddSale', [sale], function (res) {
+        S.data.sales.push(res.row); closeSheet(); S.ai = null; render(); toast('Sale saved: ' + money(res.row[4]));
+      }, function (msg) { busy(btn, false, label); formError(msg); });
+    };
+  }
+
+  function expenseForm() {
+    var st = S.data.settings;
+    var methods = st.paymentMethods.filter(function (m) { return Calc.key(m) !== Calc.key(st.dueMethod); });
+    openSheet('<h2>' + ms('receipt_long') + 'Add an expense</h2><div class="error" id="formErr" hidden></div>' +
+      '<div class="field"><label>Category <span class="req">*</span></label>' + chipsHtml('cat', st.expenseCategories, '') + '</div>' +
+      '<div class="field"><label for="fAmt">Amount (' + esc(st.currency) + ') <span class="req">*</span></label><input type="number" id="fAmt" min="0" step="any" inputmode="decimal" autofocus></div>' +
+      '<div class="field"><label>Paid by <span class="req">*</span></label>' + chipsHtml('pay', methods, methods[0]) + '</div>' +
+      '<div class="row2 dn"><div class="field"><label for="fDate">Date</label><input type="date" id="fDate" value="' + S.data.today + '" max="' + S.data.today + '"></div>' +
+        '<div class="field"><label for="fNote">Note</label><input type="text" id="fNote" placeholder="Optional"></div></div>' +
+      '<div class="form-actions"><button class="btn" id="fCancel">Cancel</button><button class="btn primary" id="fSave">' + ms('check') + 'Save expense</button></div>');
+    bindChips('cat'); bindChips('pay');
+    $('fCancel').onclick = closeSheet;
+    $('fSave').onclick = function () {
+      var btn = this, label = btn.innerHTML;
+      var e = { category: picked('cat'), amount: $('fAmt').value, payment: picked('pay'), date: $('fDate').value, note: $('fNote').value.trim() };
+      if (!e.category) return formError('Please choose a category.');
+      if (!(Number(e.amount) > 0)) return formError('Please enter the amount.');
+      formError(''); busy(btn, true);
+      call('apiAddExpense', [e], function (res) {
+        S.data.expenses.push(res.row); closeSheet(); S.ai = null; render(); toast('Expense saved: ' + money(res.row[2]));
+      }, function (msg) { busy(btn, false, label); formError(msg); });
+    };
+  }
+
+  function receiveForm(c) {
+    if (!c) return;
+    var st = S.data.settings;
+    var methods = st.paymentMethods.filter(function (m) { return Calc.key(m) !== Calc.key(st.dueMethod); });
+    openSheet('<h2>' + ms('payments') + 'Payment received</h2><div class="error" id="formErr" hidden></div>' +
+      '<div class="owed-box">' + esc(c.name) + ' owes <b>' + money(c.owed) + '</b></div>' +
+      '<div class="field"><label for="fAmt">Amount received (' + esc(st.currency) + ') <span class="req">*</span></label><input type="number" id="fAmt" min="0" step="any" inputmode="decimal" value="' + c.owed + '" autofocus>' +
+        '<div class="hint">Change it if they paid part of it.</div></div>' +
+      '<div class="field"><label>Paid by <span class="req">*</span></label>' + chipsHtml('pay', methods, methods[0]) + '</div>' +
+      '<div class="row2 dn"><div class="field"><label for="fDate">Date</label><input type="date" id="fDate" value="' + S.data.today + '" max="' + S.data.today + '"></div>' +
+        '<div class="field"><label for="fNote">Note</label><input type="text" id="fNote" placeholder="Optional"></div></div>' +
+      '<div class="form-actions"><button class="btn" id="fCancel">Cancel</button><button class="btn primary" id="fSave">' + ms('check') + 'Save payment</button></div>');
+    bindChips('pay');
+    $('fCancel').onclick = closeSheet;
+    $('fSave').onclick = function () {
+      var btn = this, label = btn.innerHTML;
+      var p = { customer: c.name, amount: $('fAmt').value, payment: picked('pay'), date: $('fDate').value, note: $('fNote').value.trim() };
+      if (!(Number(p.amount) > 0)) return formError('Please enter the amount received.');
+      if (Number(p.amount) > c.owed + 0.005) return formError('That is more than ' + c.name + ' owes (' + money(c.owed) + ').');
+      formError(''); busy(btn, true);
+      call('apiReceivePayment', [p], function (res) {
+        S.data.payments.push(res.row); closeSheet(); render(); toast('Payment saved: ' + money(res.row[2]) + ' from ' + res.row[1]);
+      }, function (msg) { busy(btn, false, label); formError(msg); });
+    };
+  }
+
+  function unique(arr) {
+    var seen = {}, out = [];
+    arr.forEach(function (v) { var k = Calc.key(v); if (k && !seen[k]) { seen[k] = 1; out.push(v); } });
+    return out;
+  }
+
+  // When opened from a page on our own domain, tell it the dashboard loaded. Nothing private is sent.
+  ['https://chandisystems.com', 'https://dashboard.chandisystems.com'].forEach(function (origin) {
+    try { window.top.postMessage({ dashboard: 'loaded' }, origin); } catch (e) { /* not embedded */ }
+  });
+
+  load();
+})();
+</script>

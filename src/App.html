@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <base target="_top">
+  <meta charset="utf-8">
+  <meta name="theme-color" content="#0A0A0A">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Montserrat:wght@700;800&display=swap">
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Material+Symbols+Rounded:opsz,wght,FILL,GRAD@20..48,400,1,0&display=block">
+  <?!= include_('Styles'); ?>
+</head>
+<body>
+  <header class="bar">
+    <div class="bar-title">
+      <div class="bar-name" id="barName">Business Dashboard</div>
+      <div class="bar-sub" id="barSub">Loading…</div>
+    </div>
+    <div class="bar-actions">
+      <button class="btn primary sm" data-open="sale"><span class="ms">add_shopping_cart</span>Add sale</button>
+      <button class="btn ghost-dark sm" data-open="expense"><span class="ms">receipt_long</span>Add expense</button>
+    </div>
+    <button class="icon-btn" id="refreshBtn" aria-label="Refresh"><span class="ms">refresh</span></button>
+  </header>
+
+  <main id="view" aria-live="polite">
+    <div class="loading"><div class="spin"></div><p>Loading your numbers…</p></div>
+  </main>
+
+  <nav class="tabs" aria-label="Main">
+    <button class="tab on" id="tabHome"><span class="ms">space_dashboard</span><span>Dashboard</span></button>
+    <button class="tab" data-open="sale"><span class="ms">add_shopping_cart</span><span>Add sale</span></button>
+    <button class="tab" data-open="expense"><span class="ms">receipt_long</span><span>Add expense</span></button>
+  </nav>
+
+  <div class="sheet-backdrop" id="sheetBackdrop" hidden></div>
+  <section class="sheet" id="sheet" hidden role="dialog" aria-modal="true"></section>
+  <div class="toast" id="toast" role="status" hidden></div>
+
+  <?!= include_('Calc'); ?>
+  <?!= include_('Script'); ?>
+</body>
+</html>
