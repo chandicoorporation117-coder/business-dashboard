@@ -83,10 +83,10 @@ function setApiKey() {
     'It is stored privately in this script, not in the sheet. Leave empty and press OK to remove it.',
     ui.ButtonSet.OK_CANCEL);
   if (r.getSelectedButton() !== ui.Button.OK) return;
-  var key = r.getResponseText().trim();
+  var key = r.getResponseText().replace(/\s+/g, '').replace(/^["']+|["']+$/g, '');
   var props = PropertiesService.getScriptProperties();
   if (!key) { props.deleteProperty(PROP_KEYS.API_KEY); ui.alert('The key was removed. The dashboard will show the automatic summary only.'); return; }
-  if (!/^[A-Za-z0-9_\-]{20,}$/.test(key)) { ui.alert('That does not look like an API key. Nothing was saved.'); return; }
+  if (!/^[A-Za-z0-9_.\-]{20,}$/.test(key)) { ui.alert('That does not look like an API key. Nothing was saved.'); return; }
   props.setProperty(PROP_KEYS.API_KEY, key);
   props.deleteProperty(PROP_KEYS.MODEL);
   ui.alert('Saved. Open the dashboard and press "Ask AI" on the summary card.');
